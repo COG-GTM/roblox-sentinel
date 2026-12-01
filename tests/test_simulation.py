@@ -180,13 +180,14 @@ def test_classification_best_f1_sweep_matches_scan_with_ties(seed):
     assert (row["tp"], row["fp"]) == (float(tp), float(fp))
 
 
-def test_classification_best_f1_sweep_keeps_lowest_cutoff_on_f1_tie():
-    """Cutoffs 0.2 and 0.8 both give F1 2/3; the lower one wins, as in a scan."""
-    pairs = [(1, 0.8), (0, 0.5), (1, 0.2)]
+def test_classification_best_f1_sweep_keeps_lowest_cutoff_on_f1_tie() -> None:
+    """Cutoffs 0.6 and 0.9 both give F1 2/3; the lower one wins, as in a scan."""
+    pairs = [(1, 0.9), (0, 0.8), (0, 0.7), (1, 0.6)]
     row = evaluate_groups(
         _make_group_scores(pairs), max_score, min_score_to_consider=0.0
     )
-    assert row["f1"] == pytest.approx(0.8)
+    assert row["f1"] == pytest.approx(2.0 / 3.0)
+    assert row["decision_threshold"] == 0.6
     assert row["decision_threshold"] == _best_f1_by_scan(pairs)[1]
 
 
