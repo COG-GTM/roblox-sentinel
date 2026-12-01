@@ -38,7 +38,7 @@ from sentinel.simulation import (
     run_grid_search,
     score_groups,
 )
-from sentinel.simulation import _average_ranks
+from sentinel.simulation import _average_ranks, _threshold_metrics
 
 
 def _make_group_scores(pairs):
@@ -192,6 +192,15 @@ def test_classification_best_f1_sweep_keeps_lowest_cutoff_on_f1_tie() -> None:
     assert row["f1"] == pytest.approx(2.0 / 3.0)
     assert row["decision_threshold"] == 0.6
     assert row["decision_threshold"] == _best_f1_by_scan(pairs)[1]
+
+
+def test_classification_best_f1_sweep_never_flags_nan_affinities() -> None:
+    """A NaN affinity is never >= a cutoff, so it stays unflagged at every cutoff."""
+    affinities = np.array([np.nan, 0.9, 0.5, 0.1])
+    labels = np.array([1, 1, 0, 0])
+    row = _threshold_metrics(affinities, labels, decision_threshold=None)
+    assert row["decision_threshold"] == 0.9
+    assert (row["tp"], row["fp"], row["fn"]) == (1.0, 0.0, 1.0)
 
 
 def test_average_ranks_ties() -> None:
