@@ -21,6 +21,7 @@ that mimics ``calculate_rare_class_affinity``.
 
 import logging
 from types import SimpleNamespace
+from typing import List, Tuple
 
 import numpy as np
 import pytest
@@ -138,7 +139,9 @@ def test_classification_best_f1_sweep():
     assert row["decision_threshold"] == pytest.approx(0.8)
 
 
-def _best_f1_by_scan(pairs):
+def _best_f1_by_scan(
+    pairs: List[Tuple[int, float]],
+) -> Tuple[float, float, int, int]:
     """Reference best-F1 sweep: try every affinity, keep the first strict best."""
     labels = np.array([label for label, _ in pairs])
     affinities = np.array([affinity for _, affinity in pairs])
@@ -158,7 +161,7 @@ def _best_f1_by_scan(pairs):
 
 
 @pytest.mark.parametrize("seed", range(5))
-def test_classification_best_f1_sweep_matches_scan_with_ties(seed):
+def test_classification_best_f1_sweep_matches_scan_with_ties(seed: int) -> None:
     """Overlapping, heavily tied affinities pick the same cutoff and counts as a scan."""
     rng = np.random.default_rng(seed)
     pairs = [
@@ -191,7 +194,7 @@ def test_classification_best_f1_sweep_keeps_lowest_cutoff_on_f1_tie() -> None:
     assert row["decision_threshold"] == _best_f1_by_scan(pairs)[1]
 
 
-def test_average_ranks_ties():
+def test_average_ranks_ties() -> None:
     """Tied values share the mean of the 1-based ranks they span."""
     ranks = _average_ranks(np.array([0.3, 0.1, 0.3, 0.2, 0.3, 0.1]))
     np.testing.assert_array_equal(ranks, [5.0, 1.5, 5.0, 3.0, 5.0, 1.5])
