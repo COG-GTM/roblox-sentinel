@@ -349,16 +349,15 @@ def _average_ranks(values: np.ndarray) -> np.ndarray:
     order = np.argsort(values, kind="mergesort")
     sorted_vals = values[order]
     ranks = np.empty(n, dtype=float)
+    if n == 0:
+        return ranks
 
-    i = 0
-    while i < n:
-        j = i
-        while j + 1 < n and sorted_vals[j + 1] == sorted_vals[i]:
-            j += 1
-        # Average 1-based rank for the tied block [i, j].
-        avg_rank = (i + j) / 2.0 + 1.0
-        ranks[order[i : j + 1]] = avg_rank
-        i = j + 1
+    # Tied blocks [i, j] of equal neighbours (NaN never equals itself, so each NaN
+    # is its own block); each gets the average 1-based rank (i + j) / 2 + 1.
+    starts = np.flatnonzero(np.r_[True, sorted_vals[1:] != sorted_vals[:-1]])
+    ends = np.r_[starts[1:] - 1, n - 1]
+    block_ranks = (starts + ends) / 2.0 + 1.0
+    ranks[order] = np.repeat(block_ranks, ends - starts + 1)
 
     return ranks
 
@@ -488,6 +487,36 @@ def _threshold_metrics(
         metrics["decision_threshold"] = float(decision_threshold)
         return metrics
 
+    if np.isnan(affinities).any():
+        return _threshold_metrics_by_scan(affinities, labels)
+
+    # Every candidate cutoff at once: a group is flagged when affinity >= cutoff,
+    # so the flagged count per class is a searchsorted into that class's sorted
+    # affinities. Same counts and float formulas as _classification_at_threshold.
+    candidates = np.unique(affinities)
+    positives = np.sort(affinities[labels == 1])
+    negatives = np.sort(affinities[labels == 0])
+    tp = n_pos - np.searchsorted(positives, candidates, side="left")
+    fp = n_neg - np.searchsorted(negatives, candidates, side="left")
+    flagged = tp + fp
+    precision = np.divide(tp, flagged, out=np.zeros(flagged.shape), where=flagged > 0)
+    recall = tp / n_pos
+    pr_sum = precision + recall
+    f1 = np.divide(
+        2 * precision * recall, pr_sum, out=np.zeros_like(pr_sum), where=pr_sum > 0
+    )
+
+    # argmax keeps the first (lowest) cutoff among equal F1s, like the scan.
+    best_threshold = candidates[int(np.argmax(f1))]
+    best_metrics = _classification_at_threshold(affinities, labels, best_threshold)
+    best_metrics["decision_threshold"] = float(best_threshold)
+    return best_metrics
+
+
+def _threshold_metrics_by_scan(
+    affinities: np.ndarray, labels: np.ndarray
+) -> Dict[str, float]:
+    """Best-F1 cutoff by trying each unique affinity in turn (NaN-safe)."""
     best_metrics: Optional[Dict[str, float]] = None
     best_threshold = float("nan")
     for candidate in np.unique(affinities):
@@ -509,9 +538,7 @@ def _ks_statistic(positives: np.ndarray, negatives: np.ndarray) -> float:
     return float(np.max(np.abs(cdf_pos - cdf_neg)))
 
 
-def _separation_metrics(
-    affinities: np.ndarray, labels: np.ndarray
-) -> Dict[str, float]:
+def _separation_metrics(affinities: np.ndarray, labels: np.ndarray) -> Dict[str, float]:
     """Separation / distribution family (threshold-free, non-ranking)."""
     positives = affinities[labels == 1]
     negatives = affinities[labels == 0]
@@ -578,9 +605,7 @@ def evaluate_groups(
     labels_list: List[int] = []
     affinities_list: List[float] = []
     for group in group_scores:
-        thresholded = _apply_threshold(
-            group.observation_scores, min_score_to_consider
-        )
+        thresholded = _apply_threshold(group.observation_scores, min_score_to_consider)
         affinity = float(aggregator(thresholded)) if thresholded.size > 0 else 0.0
         labels_list.append(int(group.label))
         affinities_list.append(affinity)
@@ -596,7 +621,9 @@ def evaluate_groups(
         "n_positive": int(np.sum(labels == 1)),
     }
     row.update(_ranking_metrics(affinities, labels, top_n=top_n))
-    row.update(_threshold_metrics(affinities, labels, decision_threshold=decision_threshold))
+    row.update(
+        _threshold_metrics(affinities, labels, decision_threshold=decision_threshold)
+    )
     row.update(_separation_metrics(affinities, labels))
     return row
 
