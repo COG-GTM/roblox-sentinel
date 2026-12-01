@@ -21,6 +21,7 @@ that mimics ``calculate_rare_class_affinity``.
 
 import logging
 from types import SimpleNamespace
+from typing import List, Tuple
 
 import numpy as np
 import pytest
@@ -37,6 +38,7 @@ from sentinel.simulation import (
     run_grid_search,
     score_groups,
 )
+from sentinel.simulation import _average_ranks, _threshold_metrics
 
 
 def _make_group_scores(pairs):
@@ -47,7 +49,9 @@ def _make_group_scores(pairs):
     """
     return [
         GroupObservationScores(
-            name=f"g{i}", label=label, observation_scores=np.array([affinity], dtype=float)
+            name=f"g{i}",
+            label=label,
+            observation_scores=np.array([affinity], dtype=float),
         )
         for i, (label, affinity) in enumerate(pairs)
     ]
@@ -103,7 +107,9 @@ def test_ranking_auc_undefined_single_class():
 def test_classification_fixed_threshold():
     """A cutoff between the two classes yields perfect precision/recall/F1."""
     scores = _make_group_scores([(1, 0.9), (1, 0.8), (0, 0.2), (0, 0.1)])
-    row = evaluate_groups(scores, max_score, min_score_to_consider=0.0, decision_threshold=0.5)
+    row = evaluate_groups(
+        scores, max_score, min_score_to_consider=0.0, decision_threshold=0.5
+    )
 
     assert row["decision_threshold"] == pytest.approx(0.5)
     assert row["precision"] == pytest.approx(1.0)
@@ -116,7 +122,9 @@ def test_classification_fixed_threshold():
 def test_classification_flag_everything_threshold():
     """A very low cutoff flags all groups -> recall 1.0, precision = base rate."""
     scores = _make_group_scores([(1, 0.9), (0, 0.2), (0, 0.1)])
-    row = evaluate_groups(scores, max_score, min_score_to_consider=0.0, decision_threshold=0.0)
+    row = evaluate_groups(
+        scores, max_score, min_score_to_consider=0.0, decision_threshold=0.0
+    )
     assert row["recall"] == pytest.approx(1.0)
     assert row["precision"] == pytest.approx(1.0 / 3.0)
 
@@ -129,6 +137,77 @@ def test_classification_best_f1_sweep():
     assert row["f1"] == pytest.approx(1.0)
     # The best cutoff is the lowest positive value (0.8), since predictions use >=.
     assert row["decision_threshold"] == pytest.approx(0.8)
+
+
+def _best_f1_by_scan(
+    pairs: List[Tuple[int, float]],
+) -> Tuple[float, float, int, int]:
+    """Reference best-F1 sweep: try every affinity, keep the first strict best."""
+    labels = np.array([label for label, _ in pairs])
+    affinities = np.array([affinity for _, affinity in pairs])
+    best = None
+    for cutoff in np.unique(affinities):
+        flagged = affinities >= cutoff
+        tp = int(np.sum(flagged & (labels == 1)))
+        fp = int(np.sum(flagged & (labels == 0)))
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / int(np.sum(labels == 1))
+        f1 = (
+            2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        )
+        if best is None or f1 > best[0]:
+            best = (f1, float(cutoff), tp, fp)
+    return best
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_classification_best_f1_sweep_matches_scan_with_ties(seed: int) -> None:
+    """Overlapping, heavily tied affinities pick the same cutoff and counts as a scan."""
+    rng = np.random.default_rng(seed)
+    pairs = [
+        (int(label), float(affinity))
+        for label, affinity in zip(
+            rng.integers(0, 2, 200), np.round(rng.random(200), 1)
+        )
+    ]
+    pairs[0] = (1, pairs[0][1])
+    pairs[1] = (0, pairs[1][1])
+    f1, cutoff, tp, fp = _best_f1_by_scan(pairs)
+
+    row = evaluate_groups(
+        _make_group_scores(pairs), max_score, min_score_to_consider=0.0
+    )
+
+    assert row["decision_threshold"] == cutoff
+    assert row["f1"] == f1
+    assert (row["tp"], row["fp"]) == (float(tp), float(fp))
+
+
+def test_classification_best_f1_sweep_keeps_lowest_cutoff_on_f1_tie() -> None:
+    """Cutoffs 0.6 and 0.9 both give F1 2/3; the lower one wins, as in a scan."""
+    pairs = [(1, 0.9), (0, 0.8), (0, 0.7), (1, 0.6)]
+    row = evaluate_groups(
+        _make_group_scores(pairs), max_score, min_score_to_consider=0.0
+    )
+    assert row["f1"] == pytest.approx(2.0 / 3.0)
+    assert row["decision_threshold"] == 0.6
+    assert row["decision_threshold"] == _best_f1_by_scan(pairs)[1]
+
+
+def test_classification_best_f1_sweep_never_flags_nan_affinities() -> None:
+    """A NaN affinity is never >= a cutoff, so it stays unflagged at every cutoff."""
+    affinities = np.array([np.nan, 0.9, 0.5, 0.1])
+    labels = np.array([1, 1, 0, 0])
+    row = _threshold_metrics(affinities, labels, decision_threshold=None)
+    assert row["decision_threshold"] == 0.9
+    assert (row["tp"], row["fp"], row["fn"]) == (1.0, 0.0, 1.0)
+
+
+def test_average_ranks_ties() -> None:
+    """Tied values share the mean of the 1-based ranks they span."""
+    ranks = _average_ranks(np.array([0.3, 0.1, 0.3, 0.2, 0.3, 0.1]))
+    np.testing.assert_array_equal(ranks, [5.0, 1.5, 5.0, 3.0, 5.0, 1.5])
+    assert _average_ranks(np.array([])).size == 0
 
 
 # ---------------------------------------------------------------------------
@@ -174,15 +253,32 @@ def test_compare_aggregators_returns_row_per_aggregator():
 
     expected_keys = {
         # metadata
-        "aggregator", "min_score_to_consider", "n_groups", "n_positive",
+        "aggregator",
+        "min_score_to_consider",
+        "n_groups",
+        "n_positive",
         # ranking
-        "roc_auc", "recall_at_n", "precision_at_n", "top_n",
-        "avg_rank_positive", "avg_rank_negative", "rank_ratio",
+        "roc_auc",
+        "recall_at_n",
+        "precision_at_n",
+        "top_n",
+        "avg_rank_positive",
+        "avg_rank_negative",
+        "rank_ratio",
         # threshold / classification
-        "decision_threshold", "tp", "fp", "fn", "tn",
-        "precision", "recall", "f1", "false_positive_rate",
+        "decision_threshold",
+        "tp",
+        "fp",
+        "fn",
+        "tn",
+        "precision",
+        "recall",
+        "f1",
+        "false_positive_rate",
         # separation / distribution
-        "mean_separation", "cohens_d", "ks_statistic",
+        "mean_separation",
+        "cohens_d",
+        "ks_statistic",
     }
     for row in rows:
         assert expected_keys.issubset(row.keys())
@@ -275,14 +371,20 @@ class _StubSubsamplableIndex(_StubIndex):
 
     def subsample(self, n_positive=None, neg_to_pos_ratio=None, seed=None):
         self.subsample_calls.append(
-            {"n_positive": n_positive, "neg_to_pos_ratio": neg_to_pos_ratio, "seed": seed}
+            {
+                "n_positive": n_positive,
+                "neg_to_pos_ratio": neg_to_pos_ratio,
+                "seed": seed,
+            }
         )
         available_positive = self.positive_embeddings.shape[0]
         kept_positive = (
             min(n_positive, available_positive) if n_positive else available_positive
         )
         kept_negative = (
-            min(int(kept_positive * neg_to_pos_ratio), self.negative_embeddings.shape[0])
+            min(
+                int(kept_positive * neg_to_pos_ratio), self.negative_embeddings.shape[0]
+            )
             if neg_to_pos_ratio
             else self.negative_embeddings.shape[0]
         )
@@ -320,7 +422,9 @@ class _EncodingStubIndex(_StubSubsamplableIndex):
         self.sentence_model = encoder if encoder is not None else _SpyEncoder()
         self.encoding_kwargs = {"normalize_embeddings": True}
 
-    def calculate_rare_class_affinity(self, text_samples, sample_embeddings=None, **kwargs):
+    def calculate_rare_class_affinity(
+        self, text_samples, sample_embeddings=None, **kwargs
+    ):
         # Record whether this pass was handed cached embeddings, so a test can assert
         # the cache is actually reaching the scorer rather than being dropped.
         self.calls.append({**kwargs, "used_cache": sample_embeddings is not None})
@@ -507,7 +611,9 @@ def test_grid_search_without_index_axes_never_subsamples():
     object keep working, and behaviour is unchanged from before these axes existed.
     """
     index = _StubSubsamplableIndex()
-    rows = run_grid_search(index, _two_groups(), top_k_values=[3], min_score_values=[0.1])
+    rows = run_grid_search(
+        index, _two_groups(), top_k_values=[3], min_score_values=[0.1]
+    )
 
     assert index.subsample_calls == []
     assert len(rows) == len(DEFAULT_AGGREGATORS)
@@ -568,9 +674,9 @@ def test_grid_search_sweeps_index_size_and_ratio():
     # whole point is that reshaping the index is cheap and re-scoring is not.
     assert len(index.subsample_calls) == 4
     assert all(call["seed"] == 42 for call in index.subsample_calls)
-    assert {(c["n_positive"], c["neg_to_pos_ratio"]) for c in index.subsample_calls} == {
-        (10, 1.0), (10, 2.0), (20, 1.0), (20, 2.0)
-    }
+    assert {
+        (c["n_positive"], c["neg_to_pos_ratio"]) for c in index.subsample_calls
+    } == {(10, 1.0), (10, 2.0), (20, 1.0), (20, 2.0)}
     # Scoring happens once per (size, ratio, top_k), each covering both groups.
     assert len(index.calls) == 4 * 2 * len(_two_groups())
 
@@ -602,7 +708,10 @@ def test_grid_search_one_axis_at_a_time():
     """Either axis can be swept on its own."""
     index = _StubSubsamplableIndex()
     size_only = run_grid_search(
-        index, _two_groups(), top_k_values=[3], min_score_values=[0.0],
+        index,
+        _two_groups(),
+        top_k_values=[3],
+        min_score_values=[0.0],
         n_positive_values=[10, 20],
     )
     assert {row["index_n_positive"] for row in size_only} == {10, 20}
@@ -610,7 +719,10 @@ def test_grid_search_one_axis_at_a_time():
 
     index2 = _StubSubsamplableIndex()
     ratio_only = run_grid_search(
-        index2, _two_groups(), top_k_values=[3], min_score_values=[0.0],
+        index2,
+        _two_groups(),
+        top_k_values=[3],
+        min_score_values=[0.0],
         neg_to_pos_ratios=[0.5, 1.0],
     )
     assert {row["index_neg_to_pos_ratio"] for row in ratio_only} == {0.5, 1.0}
@@ -622,8 +734,12 @@ def test_grid_search_logs_progress_per_configuration(caplog):
     caplog.set_level(logging.INFO)
     index = _StubSubsamplableIndex()
     run_grid_search(
-        index, _two_groups(), top_k_values=[3], min_score_values=[0.0],
-        n_positive_values=[10, 20], neg_to_pos_ratios=[1.0],
+        index,
+        _two_groups(),
+        top_k_values=[3],
+        min_score_values=[0.0],
+        n_positive_values=[10, 20],
+        neg_to_pos_ratios=[1.0],
     )
 
     assert "index configuration 1/2" in caplog.text
