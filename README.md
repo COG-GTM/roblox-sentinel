@@ -448,9 +448,12 @@ the S3 extra of `smart_open` (it adds `boto3`) first:
 pip install 'smart_open[s3]'
 ```
 
-The S3 examples above use placeholder bucket names and keys. Pass your own, or
-leave the key arguments out to use your usual AWS credentials (environment
-variables, `~/.aws/credentials` or an instance role).
+The S3 examples above use placeholder bucket names and keys. Give Sentinel its
+AWS credentials the standard boto3 way (environment variables,
+`~/.aws/credentials` or an instance role). The `aws_access_key_id` and
+`aws_secret_access_key` arguments currently do not reach boto3: `smart_open`
+logs `ignoring unsupported keyword arguments: ['s3']` and falls back to those
+standard credentials.
 
 The storage is abstracted using `smart_open`, making it seamless to switch between storage backends.
 
