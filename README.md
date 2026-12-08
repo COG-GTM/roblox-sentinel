@@ -163,7 +163,7 @@ index = SentinelLocalIndex.load(path="path/to/local/index")
 # behaves identically - worth doing whenever you are tuning or debugging.
 index = SentinelLocalIndex.load(path="path/to/local/index", seed=42)
 
-# Or load from S3
+# Or load from S3 (needs `pip install 'smart_open[s3]'`, see Storage Options)
 index = SentinelLocalIndex.load(
     path="s3://my-bucket/path/to/index",
     aws_access_key_id="YOUR_ACCESS_KEY_ID",  # Optional if using environment credentials
@@ -269,7 +269,7 @@ index = SentinelLocalIndex(
 saved_config = index.save(path="path/to/local/index", encoder_model_name_or_path=model_name)
 print(f"Saved index with encoder model: {saved_config.encoder_model_name_or_path}")
 
-# Or save to S3
+# Or save to S3 (needs `pip install 'smart_open[s3]'`, see Storage Options)
 saved_config = index.save(
     path="s3://my-bucket/path/to/index",
     encoder_model_name_or_path=model_name,
@@ -439,6 +439,18 @@ Sentinel supports both local file storage and S3 storage:
 
 - For local storage, use paths starting with `/` or a relative path
 - For S3 storage, use URI format: `s3://bucket-name/path/to/index`
+
+S3 support is not installed by default. Without it, any `s3://` path raises
+`ImportError: You are trying to use the s3 functionality of smart_open`. Install
+the S3 extra of `smart_open` (it adds `boto3`) first:
+
+```bash
+pip install 'smart_open[s3]'
+```
+
+The S3 examples above use placeholder bucket names and keys. Pass your own, or
+leave the key arguments out to use your usual AWS credentials (environment
+variables, `~/.aws/credentials` or an instance role).
 
 The storage is abstracted using `smart_open`, making it seamless to switch between storage backends.
 
